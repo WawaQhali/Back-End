@@ -3,9 +3,17 @@
 import uuid
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+)
 
 from app.shared.auth import Rol
 
@@ -39,10 +47,18 @@ class Token(BaseModel):
 
 # --- Etiqueta preliminar (la arma la app; la registra el reentrenamiento) ----------
 
+MAX_CARACTERES_MEDICAMENTO = 100
+# D44: texto libre (p. ej. "Amoxicilina"). Sin espacios a los lados y no vacio.
+Medicamento = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_CARACTERES_MEDICAMENTO),
+]
+
 
 class EtiquetaPreliminar(BaseModel):
     """Clase y confianza del modelo, respuestas del cuestionario, version del modelo y,
-    desde D40, edad (1 a 4 anios) y sexo del nino. Estos dos son opcionales: las
+    desde D40, edad (1 a 4 anios) y sexo del nino. Desde D44, el medicamento que escribio
+    el padre si respondio que lo pudo causar "Un medicamento". Los tres son opcionales: las
     donaciones de versiones anteriores de la app no los traen."""
 
     clase: Literal["compatible", "no_compatible", "indeterminado"]
@@ -52,6 +68,7 @@ class EtiquetaPreliminar(BaseModel):
     version_cuestionario: str | None = Field(default=None, max_length=20)
     edad_anios: StrictInt | None = Field(default=None, ge=1, le=4)
     sexo: Literal["femenino", "masculino"] | None = None
+    medicamento: Medicamento | None = None
 
 
 class ImagenVerificada(BaseModel):
@@ -75,6 +92,7 @@ class ImagenVerificada(BaseModel):
                         "version_cuestionario": "v1",
                         "edad_anios": 3,
                         "sexo": "masculino",
+                        "medicamento": None,
                     },
                 }
             ]

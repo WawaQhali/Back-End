@@ -9,7 +9,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.modules.recepcion import repositorio
 from app.modules.recepcion.esquemas import ALGORITMO_PAQUETE, DonacionRecibida, PaqueteCifrado
@@ -19,6 +19,7 @@ from app.shared.eventos import AutorizacionRevocada
 from app.shared.logs import hash_instalacion
 from app.shared.proveedores import ProveedorBlob, ProveedorClaves, obtener_proveedor_blob
 from app.shared.puertos import puerto_autorizacion
+from app.shared.retencion import limite_retencion
 
 log = logging.getLogger(__name__)
 
@@ -98,3 +99,20 @@ async def al_revocar(sesion: AsyncSession, evento: AutorizacionRevocada) -> None
         len(paquetes),
         hash_instalacion(evento.installation_id),
     )
+
+
+async def borrar_fotos_vencidas(
+    sesionador: async_sessionmaker[AsyncSession], ahora: datetime | None = None
+) -> int:
+    """D43: borra de la cuarentena los paquetes con mas de 30 dias. La fila queda con
+    `eliminado_en` y sin la foto, igual que al revocar. Idempotente."""
+    blob = obtener_proveedor_blob()
+    async with sesionador() as sesion, sesion.begin():
+        paquetes = await repositorio.vencidos(sesion, limite_retencion(ahora))
+        borrado_en = datetime.now(UTC)
+        for paquete in paquetes:
+            await blob.borrar(paquete.blob_path)
+            paquete.eliminado_en = borrado_en
+    if paquetes:
+        log.info("Retencion: %d paquetes con mas de 30 dias borrados de cuarentena", len(paquetes))
+    return len(paquetes)

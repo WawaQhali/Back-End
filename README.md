@@ -26,6 +26,8 @@ El CI corre `ruff`, `lint-imports`, `pytest` (142 pruebas) y `pip-audit`.
 
 El detalle, con ejemplos, está en `/docs` (OpenAPI) y en [`docs/evidencias/openapi.json`](docs/evidencias/openapi.json).
 
+Además, sin ruta: al arrancar y luego una vez al día, el backend borra las fotos donadas con más de 30 días, en la cuarentena y en revisión, como dice la política de privacidad (D43).
+
 ## Requisitos
 
 - [uv](https://docs.astral.sh/uv/), que instala Python 3.12 solo.

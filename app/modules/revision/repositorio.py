@@ -60,3 +60,10 @@ async def marcar_usadas(sesion: AsyncSession, ids: Sequence[uuid.UUID], version_
         .values(usada_en_modelo=version_modelo)
     )
     return resultado.rowcount or 0
+
+
+async def vencidas(sesion: AsyncSession, limite: datetime) -> Sequence[Imagen]:
+    """Imagenes registradas antes de `limite`, usadas o no en un modelo (D43). Bloquea las
+    filas y salta las que otra replica ya esta borrando."""
+    consulta = select(Imagen).where(Imagen.creado_en < limite).with_for_update(skip_locked=True)
+    return (await sesion.execute(consulta)).scalars().all()

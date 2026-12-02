@@ -4,11 +4,13 @@ import base64
 import json
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
+from app.modules.recepcion.servicio import borrar_fotos_vencidas
 from app.modules.recepcion.tablas import Paquete
 from tests.ayudas import armar_paquete, cabeceras_app, contenido_donado
 
@@ -154,6 +156,39 @@ async def test_revocar_borra_los_paquetes_en_cuarentena(
     # Y ya no puede donar
     r = await _donar(cliente_bd, instalacion, armar_paquete(jwk, instalacion, contenido_donado()))
     assert r.status_code == 403
+
+
+async def test_borra_de_cuarentena_los_paquetes_con_mas_de_30_dias(
+    cliente_bd: httpx.AsyncClient,
+    jwk: dict,
+    blob,
+    sesionador,  # noqa: ANN001
+) -> None:
+    """D43: la politica de privacidad dice que ninguna foto donada se guarda mas de 30 dias."""
+    instalacion = uuid.uuid4()
+    await _autorizar(cliente_bd, instalacion)
+    ids = []
+    for _ in range(2):
+        r = await _donar(
+            cliente_bd, instalacion, armar_paquete(jwk, instalacion, contenido_donado())
+        )
+        ids.append(uuid.UUID(r.json()["id"]))
+    vieja, nueva = ids
+    async with sesionador() as s, s.begin():
+        await s.execute(
+            update(Paquete)
+            .where(Paquete.id == vieja)
+            .values(recibido_en=datetime.now(UTC) - timedelta(days=31))
+        )
+
+    assert await borrar_fotos_vencidas(sesionador) == 1
+
+    async with sesionador() as s:
+        filas = {f.id: f for f in (await s.execute(select(Paquete))).scalars().all()}
+    assert filas[vieja].eliminado_en is not None
+    assert filas[nueva].eliminado_en is None
+    assert list(blob.blobs) == [filas[nueva].blob_path]
+    assert await borrar_fotos_vencidas(sesionador) == 0  # idempotente
 
 
 async def test_mas_de_10_donaciones_por_hora_responde_429(

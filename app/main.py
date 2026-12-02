@@ -16,6 +16,7 @@ from app.shared.eventos import bus
 from app.shared.limites import LimiteTamanoPeticion, limitador
 from app.shared.logs import configurar_logs
 from app.shared.puertos import registrar_puerto_autorizacion
+from app.shared.retencion import INTERVALO_BORRADO_S
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +34,22 @@ async def _ciclo_eventos() -> None:
         await asyncio.sleep(INTERVALO_EVENTOS_S)
 
 
+async def _ciclo_retencion() -> None:
+    """D43: al arrancar y luego una vez al dia, borra las fotos donadas con mas de 30 dias
+    (cuarentena y revision), como dice la politica de privacidad."""
+    while True:
+        for modulo in (recepcion, revision):
+            try:
+                await modulo.borrar_fotos_vencidas(obtener_sesionador())
+            except Exception as error:  # la BD o el Blob pueden no estar listos
+                log.warning(
+                    "No se pudieron borrar las fotos vencidas en %s: %s",
+                    modulo.__name__.rsplit(".", 1)[-1],
+                    type(error).__name__,
+                )
+        await asyncio.sleep(INTERVALO_BORRADO_S)
+
+
 async def _crear_cuenta_fija() -> None:
     try:
         await revision.asegurar_cuenta_fija(obtener_sesionador())
@@ -43,13 +60,15 @@ async def _crear_cuenta_fija() -> None:
 @contextlib.asynccontextmanager
 async def _ciclo_de_vida(_: FastAPI) -> AsyncIterator[None]:
     await _crear_cuenta_fija()
-    tarea = asyncio.create_task(_ciclo_eventos())
+    tareas = [asyncio.create_task(_ciclo_eventos()), asyncio.create_task(_ciclo_retencion())]
     try:
         yield
     finally:
-        tarea.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await tarea
+        for tarea in tareas:
+            tarea.cancel()
+        for tarea in tareas:
+            with contextlib.suppress(asyncio.CancelledError):
+                await tarea
         await obtener_engine().dispose()
 
 

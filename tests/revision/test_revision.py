@@ -5,10 +5,10 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.config import obtener_settings
-from app.modules.revision.servicio import crear_usuario
+from app.modules.revision.servicio import borrar_fotos_vencidas, crear_usuario
 from app.modules.revision.tablas import Imagen, Usuario
 from app.shared.auth import Rol
 from tests.ayudas import RESPUESTAS_V1, cabeceras_app, cabeceras_rol, cabeceras_rol_eliminado
@@ -167,10 +167,41 @@ async def test_detalle_trae_edad_y_sexo_del_nino(cliente_bd: httpx.AsyncClient, 
     assert (prelim["edad_anios"], prelim["sexo"]) == (3, "femenino")
 
 
+async def test_detalle_trae_el_medicamento_que_escribio_el_padre(
+    cliente_bd: httpx.AsyncClient,
+    blob,  # noqa: ANN001
+) -> None:
+    """D44: si respondio que lo pudo causar «Un medicamento», la app pide cual fue."""
+    datos = _verificada()
+    datos["etiqueta_preliminar"]["respuestas"] = RESPUESTAS_V1 | {"desencadenante": "medicamento"}
+    datos["etiqueta_preliminar"]["medicamento"] = "  Amoxicilina  "
+    id_imagen = await _registrar(cliente_bd, datos, blob)
+    prelim = (await cliente_bd.get(f"/v1/revision/{id_imagen}", headers=MEDICO)).json()[
+        "etiqueta_preliminar"
+    ]
+    assert prelim["medicamento"] == "Amoxicilina"
+
+
+async def test_sin_medicamento_llega_null(cliente_bd: httpx.AsyncClient, blob) -> None:  # noqa: ANN001
+    id_imagen = await _registrar(cliente_bd, _verificada(), blob)
+    prelim = (await cliente_bd.get(f"/v1/revision/{id_imagen}", headers=MEDICO)).json()[
+        "etiqueta_preliminar"
+    ]
+    assert prelim["medicamento"] is None
+
+
 @pytest.mark.parametrize(
-    "cambios", [{"edad_anios": 0}, {"edad_anios": 5}, {"sexo": "otro"}, {"edad_anios": "2"}]
+    "cambios",
+    [
+        {"edad_anios": 0},
+        {"edad_anios": 5},
+        {"sexo": "otro"},
+        {"edad_anios": "2"},
+        {"medicamento": "x" * 101},
+        {"medicamento": "   "},
+    ],
 )
-async def test_edad_fuera_de_1_a_4_o_sexo_invalido_responde_422(
+async def test_edad_sexo_o_medicamento_invalido_responde_422(
     cliente_bd: httpx.AsyncClient, cambios: dict
 ) -> None:
     datos = _verificada()
@@ -327,6 +358,58 @@ async def test_revocar_borra_las_imagenes_no_usadas_y_conserva_las_usadas(
     assert quedan == {usada, ajena}
     assert no_usada_datos["blob_path"] not in blob.blobs
     assert usada_datos["blob_path"] in blob.blobs
+
+
+# --- Retencion de 30 dias (D43) -----------------------------------------------------------
+
+
+async def _envejecer(sesionador, id_imagen: str, dias: int) -> None:  # noqa: ANN001
+    async with sesionador() as s, s.begin():
+        await s.execute(
+            update(Imagen)
+            .where(Imagen.id == uuid.UUID(id_imagen))
+            .values(creado_en=datetime.now(UTC) - timedelta(days=dias))
+        )
+
+
+async def test_borra_las_imagenes_con_mas_de_30_dias_aunque_esten_usadas(
+    cliente_bd: httpx.AsyncClient,
+    blob,
+    sesionador,  # noqa: ANN001
+) -> None:
+    vieja, vieja_usada, vieja_eliminada, de_29_dias, nueva = (_verificada() for _ in range(5))
+    ids = {}
+    for nombre, datos in [
+        ("vieja", vieja),
+        ("vieja_usada", vieja_usada),
+        ("vieja_eliminada", vieja_eliminada),
+        ("de_29_dias", de_29_dias),
+        ("nueva", nueva),
+    ]:
+        ids[nombre] = await _registrar(cliente_bd, datos, blob)
+    await cliente_bd.post(
+        f"/v1/revision/{ids['vieja_usada']}/etiqueta",
+        json={"etiqueta": "compatible", "comentario": "ronchas tipicas"},
+        headers=MEDICO,
+    )
+    await cliente_bd.post(
+        "/v1/interno/revision/usadas",
+        json={"version_modelo": "1.1.0", "ids": [ids["vieja_usada"]]},
+        headers=_interno(),
+    )
+    await cliente_bd.post(f"/v1/revision/{ids['vieja_eliminada']}/eliminar", headers=MEDICO)
+    for nombre in ("vieja", "vieja_usada", "vieja_eliminada"):
+        await _envejecer(sesionador, ids[nombre], 31)
+    await _envejecer(sesionador, ids["de_29_dias"], 29)
+
+    assert await borrar_fotos_vencidas(sesionador) == 3
+
+    async with sesionador() as s:
+        quedan = {str(f.id) for f in (await s.execute(select(Imagen))).scalars().all()}
+    assert quedan == {ids["de_29_dias"], ids["nueva"]}
+    assert set(blob.blobs) == {de_29_dias["blob_path"], nueva["blob_path"]}
+    # Idempotente: la siguiente pasada no encuentra nada
+    assert await borrar_fotos_vencidas(sesionador) == 0
 
 
 # --- Cuenta fija del medico (D25) ------------------------------------------------------

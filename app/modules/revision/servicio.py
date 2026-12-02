@@ -33,6 +33,7 @@ from app.shared.errores import ErrorApi
 from app.shared.eventos import AutorizacionRevocada
 from app.shared.logs import hash_instalacion
 from app.shared.proveedores import ProveedorBlob, obtener_proveedor_blob
+from app.shared.retencion import limite_retencion
 
 log = logging.getLogger(__name__)
 
@@ -219,3 +220,23 @@ async def al_revocar(sesion: AsyncSession, evento: AutorizacionRevocada) -> None
         len(filas),
         hash_instalacion(evento.installation_id),
     )
+
+
+# --- Retencion (D43) ------------------------------------------------------------------------
+
+
+async def borrar_fotos_vencidas(
+    sesionador: async_sessionmaker[AsyncSession], ahora: datetime | None = None
+) -> int:
+    """D43: borra las imagenes con mas de 30 dias junto con la etiqueta del medico, aunque
+    ya se hayan usado en un modelo (lo aprendido queda en el modelo; la foto no). Idempotente."""
+    blob = obtener_proveedor_blob()
+    async with sesionador() as sesion, sesion.begin():
+        filas = await repositorio.vencidas(sesion, limite_retencion(ahora))
+        for fila in filas:
+            if fila.estado != EstadoImagen.eliminada:
+                await blob.borrar(fila.blob_path)
+            await sesion.delete(fila)
+    if filas:
+        log.info("Retencion: %d imagenes con mas de 30 dias borradas", len(filas))
+    return len(filas)

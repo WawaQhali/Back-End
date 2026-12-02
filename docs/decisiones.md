@@ -300,3 +300,31 @@ Lo revisé con LiteRT (`ai-edge-litert`). Afecta al manifiesto de la sección 4 
   umbral de confianza solo para `compatible` (baja la sensibilidad, que es la métrica de la compuerta).
 - **Razón:** la app nunca dice «urticaria» sobre una piel que la mamá ve sana. La observación de quien cuida corrige al
   modelo, y el resultado sigue derivando al médico.
+
+## Últimos arreglos (02/12/2026)
+
+### D43 · Las fotos donadas se borran a los 30 días (incidencia PEN-02)
+
+- **Fecha:** 02/12/2026.
+- **Problema:** la política de privacidad (`information/privacidad.html`) dice que «a los 30 días de llegar, la foto se borra de nuestros servidores, junto con lo que anotó el médico», pero el backend solo borraba al revocar la autorización o cuando el médico tocaba «Eliminar».
+- **Decisión:** una tarea en el backend (`_ciclo_retencion` en `app/main.py`) corre al arrancar y luego **una vez al día** (`app/shared/retencion.py`: `DIAS_RETENCION_FOTOS = 30`). Llama a `borrar_fotos_vencidas` de cada módulo:
+  - **Recepción:** los paquetes en cuarentena con `recibido_en` de hace más de 30 días. Borra el blob y marca `eliminado_en`; la fila queda sin la foto, igual que al revocar.
+  - **Revisión:** las imágenes con `creado_en` de hace más de 30 días. Borra el blob y la **fila entera**, con la etiqueta y el comentario del médico, **aunque ya se hayan usado en un modelo**. Lo que el modelo aprendió no se puede quitar, pero la foto no se guarda más de 30 días, como dice la política. (Al revocar, en cambio, las usadas se conservan: sección 8.)
+- **Varias réplicas:** las filas se leen con `FOR UPDATE SKIP LOCKED`, así dos réplicas no borran lo mismo a la vez. Borrar un blob que ya no existe no da error, y la tarea es idempotente.
+- **Reserva:** en revisión, los 30 días se cuentan desde que el servicio de reentrenamiento registra la foto verificada, no desde que llegó a la cuarentena. Los módulos no se leen entre sí (sección 3). Si la verificación tarda días, hay que mandar `recibido_en` en `POST /v1/interno/revision/verificadas`.
+- **Alternativas:**
+  - Un cron de GitHub Actions o un Container Apps Job. Se descartó porque necesita otra identidad y otra regla de firewall, y la tarea es pequeña.
+  - Una regla de ciclo de vida de Azure Blob. Se descartó porque borra el archivo pero no la fila, y la web del médico mostraría un enlace roto.
+- **Pruebas:** `test_borra_de_cuarentena_los_paquetes_con_mas_de_30_dias` y `test_borra_las_imagenes_con_mas_de_30_dias_aunque_esten_usadas`.
+
+### D44 · «Un medicamento» → la app pide cuál fue
+
+- **Fecha:** 02/12/2026.
+- **Problema:** corrección del curso. Si en «¿Notaste algo que pudo causarlas?» el papá o la mamá elige «Un medicamento», el médico necesita saber cuál fue.
+- **Decisión:**
+  - **App:** después de elegir «Un medicamento», pide el nombre (texto libre, hasta 100 caracteres; se puede saltar con «No recuerdo el nombre»). Sale en el «Resumen para el médico» y en el texto que se comparte.
+  - **Backend:** `etiqueta_preliminar.medicamento` (opcional, de 1 a 100 caracteres, sin espacios a los lados). Llega a la web del médico (`GET /v1/revision/{id}`) y al servicio de reentrenamiento.
+  - **`preguntas.json` no cambia** (sigue la `v1`): el nombre no es una respuesta del cuestionario, sino un dato aparte.
+  - **No se envía a `POST /v1/orientacion`:** el LLM no debe mencionar medicamentos (sección 7.4), y el nombre solo le sirve al médico.
+- **Compatibilidad:** las donaciones anteriores no lo traen (`null`).
+- **Pruebas:** `test_detalle_trae_el_medicamento_que_escribio_el_padre`, `test_sin_medicamento_llega_null` y los casos de 422 (más de 100 caracteres o solo espacios).
