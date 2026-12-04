@@ -328,3 +328,30 @@ Lo revisé con LiteRT (`ai-edge-litert`). Afecta al manifiesto de la sección 4 
   - **No se envía a `POST /v1/orientacion`:** el LLM no debe mencionar medicamentos (sección 7.4), y el nombre solo le sirve al médico.
 - **Compatibilidad:** las donaciones anteriores no lo traen (`null`).
 - **Pruebas:** `test_detalle_trae_el_medicamento_que_escribio_el_padre`, `test_sin_medicamento_llega_null` y los casos de 422 (más de 100 caracteres o solo espacios).
+
+## US19 (03/12/2026)
+
+### D45 · Reporte de errores y analítica anónima con Firebase (US19)
+
+- **Fecha:** 03/12/2026.
+- **Problema:** la matriz de trazabilidad pide US19 (soporte al OE4): detectar fallos de la app y del modelo en los celulares sin recopilar datos personales. No había nada hecho.
+- **Decisión:** Firebase Crashlytics (errores) y Firebase Analytics (uso) en la app, en el proyecto Firebase `wawa-qhali` que ya se usaba para App Distribution. Dependencias nuevas, aprobadas por Fabricio: `firebase_core`, `firebase_crashlytics` y `firebase_analytics`. Todo vive en `lib/services/telemetria.dart`.
+  - **Errores (escenario 01):** se capturan los errores no manejados (`FlutterError.onError` y `PlatformDispatcher.onError`) y algunos manejados (fallo al ejecutar el modelo o al revisar el manifiesto). Solo llevan datos técnicos: `pantalla` (nombre de la ruta), `version_app` y `version_modelo`.
+  - **Analítica (escenario 02), catálogo cerrado (`enum Evento`):**
+    - `clasificacion_hecha` (`version_modelo`, `origen_modelo`: `apk` o `descargado`);
+    - `modelo_salida_invalida` (`version_modelo`);
+    - `modelo_revisado` (`resultado` del manifiesto);
+    - `recomendaciones_mostradas` (`origen`: `rag` o `local`, sirve para medir cuántas veces falla el LLM);
+    - `donacion_enviada` (sin parámetros);
+    - y las vistas de pantalla (`screen_view` con el nombre de la ruta).
+  - **Nunca se envían:** imágenes, respuestas del cuestionario, edad, sexo, medicamento, clase o confianza del modelo, severidad, `installation_id` ni ubicación. Los parámetros fuera del catálogo se descartan y los valores tienen que ser textos cortos sin guiones (`^[A-Za-z0-9_.]{1,24}$`), así que un UUID, un base64 o un texto libre no pasan.
+  - **Sin publicidad:** se quita el permiso `AD_ID`, no se recoge el ID de publicidad ni el SSAID, y el consentimiento de publicidad queda negado (`setConsent` y `meta-data` del manifiesto). No se llama a `setUserId` ni a propiedades de usuario.
+  - **El padre lo puede apagar** en *Ajustes → Diagnóstico* (encendido por defecto). En modo depuración no se envía nada.
+  - **Prueba de aceptación:** 7 toques seguidos en *Ajustes → Versión de la app* registran un error de prueba (`prueba_us19`, no fatal). Aparece en Crashlytics al volver a abrir la app.
+  - **Configuración:** `google-services.json` no va en el repo; el CI lo crea desde el secreto `GOOGLE_SERVICES_JSON`. Los plugins de Gradle (`google-services` y `crashlytics`) se aplican solo si el archivo existe; sin él la app compila igual y no envía nada.
+- **Reserva:** Firebase usa sus propios identificadores aleatorios de instalación (de Analytics y de Crashlytics) y deduce el país por la IP. No están ligados a la persona ni al `installation_id` de la app, pero hay que mencionarlo en la política de privacidad.
+- **Alternativas:**
+  - Sentry: otra cuenta y otro proveedor, cuando Firebase ya estaba en uso.
+  - Application Insights de Azure: no tiene un SDK oficial para Flutter.
+  - Mandar los errores al backend propio: más código y más datos que proteger.
+- **Pruebas:** `test/telemetria_test.dart` (el catálogo no tiene datos personales ni clínicos, los nombres cumplen las reglas de Firebase, se descartan los parámetros y los valores no permitidos, y sin Firebase no falla nada).
